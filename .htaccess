@@ -1,0 +1,47 @@
+# ClockApp Media Sync Server - Apache Configuration
+# This enables clean URLs like /clock/api/media/list
+#
+# Architecture:
+# - media-api.php: Media sync + device registration (for ClockApp devices)
+# - device-api.php: Device management (for admin interface)
+# - media-management.php: Web interface for media uploads
+# - device-management.php: Web interface for device administration
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /clock/
+
+    # Don't rewrite if file or directory exists
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+
+    # Test connection endpoint
+    RewriteRule ^api/test$ index.php?path=/api/test [QSA,L]
+    
+    # Media API routes (for ClockApp devices)
+    RewriteRule ^api/media/(.*)$ media-api.php?path=/api/media/$1 [QSA,L]
+    
+    # Device management API routes (for admin interface)
+    RewriteRule ^api/devices$ device-api.php?path=/api/devices [QSA,L]
+    RewriteRule ^api/devices/(.*)$ device-api.php?path=/api/devices/$1 [QSA,L]
+    
+    # Root - show device management interface
+    RewriteRule ^$ device-management.php [L]
+</IfModule>
+
+# Enable CORS for API access
+<IfModule mod_headers.c>
+    Header set Access-Control-Allow-Origin "*"
+    Header set Access-Control-Allow-Methods "GET, POST, DELETE, OPTIONS"
+    Header set Access-Control-Allow-Headers "Content-Type, X-Device-ID, Authorization"
+</IfModule>
+
+# Deny direct access to sensitive files and directories
+<FilesMatch "^(devices\.json|device\.json|metadata\.json|device-functions\.php)$">
+    Order Allow,Deny
+    Deny from all
+</FilesMatch>
+
+# Deny direct access to devices directory
+RedirectMatch 403 ^/clock/devices/
+
