@@ -16,7 +16,7 @@ if (!file_exists(DEVICES_BASE_DIR_PATH)) {
     mkdir(DEVICES_BASE_DIR_PATH, 0755, true);
 }
 
-// Ensure DEVICES_FILE is defined (for backward compatibility)
+// Backward compatibility
 if (!defined('DEVICES_FILE')) {
     define('DEVICES_FILE', DEVICES_FILE_PATH);
 }
@@ -34,20 +34,12 @@ function getDeviceDirPath($deviceId) {
 }
 
 /**
- * Get device properties file path
- */
-function getDevicePropertiesFilePath($deviceId) {
-    return getDeviceDirPath($deviceId) . '/device.json';
-}
-
-/**
  * Load device properties from device.json
  */
 function loadDeviceProperties($deviceId) {
-    $file = getDevicePropertiesFilePath($deviceId);
+    $file = getDeviceDirPath($deviceId) . '/device.json';
     if (file_exists($file)) {
-        $content = file_get_contents($file);
-        return json_decode($content, true) ?? [];
+        return json_decode(file_get_contents($file), true) ?? [];
     }
     return null;
 }
@@ -56,7 +48,7 @@ function loadDeviceProperties($deviceId) {
  * Save device properties to device.json
  */
 function saveDeviceProperties($deviceId, $properties) {
-    $file = getDevicePropertiesFilePath($deviceId);
+    $file = getDeviceDirPath($deviceId) . '/device.json';
     file_put_contents($file, json_encode($properties, JSON_PRETTY_PRINT));
 }
 
@@ -65,8 +57,7 @@ function saveDeviceProperties($deviceId, $properties) {
  */
 function loadDeviceList() {
     if (file_exists(DEVICES_FILE)) {
-        $content = file_get_contents(DEVICES_FILE);
-        $data = json_decode($content, true);
+        $data = json_decode(file_get_contents(DEVICES_FILE), true);
         return $data['devices'] ?? [];
     }
     return [];
@@ -76,27 +67,22 @@ function loadDeviceList() {
  * Save list of device IDs to devices.json
  */
 function saveDeviceList($deviceIds) {
-    $data = [
+    file_put_contents(DEVICES_FILE, json_encode([
         'devices' => $deviceIds,
         'updated_at' => date('c')
-    ];
-    file_put_contents(DEVICES_FILE, json_encode($data, JSON_PRETTY_PRINT));
+    ], JSON_PRETTY_PRINT));
 }
 
 /**
  * Load all devices with their properties
  */
 function loadDevices() {
-    $deviceIds = loadDeviceList();
     $devices = [];
-    
-    foreach ($deviceIds as $deviceId) {
-        $properties = loadDeviceProperties($deviceId);
-        if ($properties) {
+    foreach (loadDeviceList() as $deviceId) {
+        if ($properties = loadDeviceProperties($deviceId)) {
             $devices[] = $properties;
         }
     }
-    
     return $devices;
 }
 
@@ -105,14 +91,12 @@ function loadDevices() {
  */
 function saveDevices($devices) {
     $deviceIds = [];
-    
     foreach ($devices as $device) {
         if (isset($device['device_id'])) {
             $deviceIds[] = $device['device_id'];
             saveDeviceProperties($device['device_id'], $device);
         }
     }
-    
     saveDeviceList($deviceIds);
 }
 
@@ -120,91 +104,43 @@ function saveDevices($devices) {
  * Check if device ID is authorized
  */
 function isDeviceAuthorized($deviceId) {
-    $deviceIds = loadDeviceList();
-    return in_array($deviceId, $deviceIds);
+    return in_array($deviceId, loadDeviceList());
 }
 
 /**
- * Add a new device to the authorized list
- */
-function addDevice($deviceId, $name = '', $softwareVersion = '', $cpuTemperature = 0.0, $uptimeSeconds = 0) {
-    $deviceIds = loadDeviceList();
-    
-    // Check if device already exists
-    if (in_array($deviceId, $deviceIds)) {
-        return false; // Already exists
-    }
-    
-    // Add to device list
-    $deviceIds[] = $deviceId;
-    saveDeviceList($deviceIds);
-    
-    // Create device properties
-    $properties = [
-        'device_id' => $deviceId,
-        'name' => $name ?: 'Device ' . $deviceId,
-        'software_version' => $softwareVersion,
-        'cpu_temperature' => $cpuTemperature,
-        'uptime_seconds' => $uptimeSeconds,
-        'registered_at' => date('c'),
-        'last_seen' => date('c')
-    ];
-    saveDeviceProperties($deviceId, $properties);
-    
-    logMessage("New device added: $deviceId");
-    return true;
-}
-
-/**
- * Update device last seen timestamp
- */
-function updateDeviceLastSeen($deviceId) {
-    $properties = loadDeviceProperties($deviceId);
-    if ($properties) {
-        $properties['last_seen'] = date('c');
-        saveDeviceProperties($deviceId, $properties);
-    }
-}
-
-/**
- * Update device name
- */
-function updateDeviceName($deviceId, $name) {
-    $properties = loadDeviceProperties($deviceId);
-    if ($properties) {
-        $properties['name'] = $name;
-        saveDeviceProperties($deviceId, $properties);
-        return true;
-    }
-    return false;
-}
-
-/**
- * Delete device
+ * Delete device and all its data
  */
 function deleteDeviceData($deviceId) {
-    // Remove from device list
-    $deviceIds = loadDeviceList();
-    $deviceIds = array_values(array_filter($deviceIds, function($id) use ($deviceId) {
-        return $id !== $deviceId;
-    }));
+    $deviceIds = array_values(array_filter(loadDeviceList(), fn($id) => $id !== $deviceId));
     saveDeviceList($deviceIds);
-
+    
     $deviceDir = getDeviceDirPath($deviceId);
     if (file_exists($deviceDir)) {
         deleteDirectory($deviceDir);
     }
-    
     return true;
 }
 
 /**
- * Log message with timestamp (fallback if not defined elsewhere)
+ * Recursively delete directory
+ */
+function deleteDirectory($dir) {
+    if (!is_dir($dir)) return;
+    
+    $files = array_diff(scandir($dir), ['.', '..']);
+    foreach ($files as $file) {
+        $path = $dir . '/' . $file;
+        is_dir($path) ? deleteDirectory($path) : unlink($path);
+    }
+    rmdir($dir);
+}
+
+/**
+ * Log message with timestamp
  */
 if (!function_exists('logMessage')) {
     function logMessage($message) {
-        $timestamp = date('Y-m-d H:i:s');
-        error_log("[$timestamp] $message");
+        error_log('[' . date('Y-m-d H:i:s') . '] ' . $message);
     }
 }
 ?>

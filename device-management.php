@@ -12,38 +12,18 @@
     <title>Clock - Device Management</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <script>
-        // API configuration
         const API_BASE = '<?php echo dirname($_SERVER["SCRIPT_NAME"]); ?>';
         let USE_CLEAN_URLS = true;
         
-        function apiUrl(endpoint) {
-            if (USE_CLEAN_URLS) {
-                return API_BASE + endpoint;
-            } else {
-                // Route to appropriate API file
-                if (endpoint.startsWith('/api/devices')) {
-                    return API_BASE + '/device-api.php?path=' + endpoint;
-                } else if (endpoint.startsWith('/api/media')) {
-                    return API_BASE + '/media-api.php?path=' + endpoint;
-                }
-                return API_BASE + endpoint;
-            }
-        }
+        const apiUrl = (endpoint) => USE_CLEAN_URLS ? API_BASE + endpoint : 
+            API_BASE + (endpoint.startsWith('/api/devices') ? '/device-api.php' : '/media-api.php') + '?path=' + endpoint;
         
-        // Test API connection and adjust USE_CLEAN_URLS if needed
         async function testApiConnection() {
             try {
-                const testUrl = API_BASE + '/api/devices';
-                const response = await fetch(testUrl);
-                if (!response.ok) {
-                    // Try fallback with query params
-                    console.log('Clean URLs failed, trying query param format');
-                    const fallbackUrl = API_BASE + '/device-api.php?path=/api/devices';
-                    const fallbackResponse = await fetch(fallbackUrl);
-                    if (fallbackResponse.ok) {
-                        USE_CLEAN_URLS = false;
-                        console.log('Using query parameter format for API calls');
-                    }
+                const res = await fetch(API_BASE + '/api/devices');
+                if (!res.ok) {
+                    const fallback = await fetch(API_BASE + '/device-api.php?path=/api/devices');
+                    if (fallback.ok) USE_CLEAN_URLS = false;
                 }
             } catch (err) {
                 console.error('API connection test failed:', err);
@@ -496,168 +476,122 @@
         let currentDevice = null;
         let currentTab = 'media';
 
-        // Test API connection and load devices
         (async () => {
             await testApiConnection();
             loadDevices();
         })();
         
-        // Refresh device list every 10 seconds
-        setInterval(() => {
-            if (!currentDevice) {
-                loadDevices();
-            }
-        }, 10000);
+        setInterval(() => !currentDevice && loadDevices(), 10000);
 
-        function loadDevices() {
-            fetch(apiUrl('/api/devices'))
-                .then(res => {
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                    }
-                    return res.json();
-                })
-                .then(data => {
-                    console.log('Devices API response:', data); // Debug log
-                    
-                    if (!data || data.status === 'error') {
-                        throw new Error(data?.message || 'Failed to load devices');
-                    }
-                    
-                    const deviceList = document.getElementById('deviceList');
-                    const deviceCount = document.getElementById('deviceCount');
-                    
-                    if (!data.devices || data.devices.length === 0) {
-                        deviceList.innerHTML = '<p style="color: #999; text-align: center; padding: 20px;">No devices registered yet</p>';
-                        deviceCount.textContent = '(0)';
-                        return;
-                    }
-                    
-                    deviceCount.textContent = `(${data.devices.length})`;
-                    
-                    deviceList.innerHTML = data.devices.map(device => {
-                        const lastSeen = new Date(device.last_seen);
-                        const now = new Date();
-                        const minutesAgo = Math.floor((now - lastSeen) / 60000);
-                        const isOnline = minutesAgo < 10;
-                        const softwareVersion = device.software_version || 'N/A';
-                        const cpuTemp = device.cpu_temperature ? device.cpu_temperature.toFixed(1) + '°C' : 'N/A';
-                        
-                        return `
-                            <div class="device-item" onclick="showDeviceDetail('${escapeHtml(device.device_id)}')">
-                                <div class="device-info">
-                                    <div class="device-id">
-                                        ${escapeHtml(device.device_id)}
-                                        <span class="status-badge ${isOnline ? 'status-online' : 'status-offline'}">
-                                            ${isOnline ? 'Online' : 'Offline'}
-                                        </span>
-                                    </div>
-                                    <div class="device-name">${escapeHtml(device.name)}</div>
-                                    <div class="device-meta">
-                                        ${softwareVersion} • ${cpuTemp} • 
-                                        Last seen: ${formatRelativeTime(device.last_seen)}
-                                    </div>
-                                </div>
-                                <div class="device-actions" onclick="event.stopPropagation()">
-                                    <button class="secondary small" onclick="showDeviceDetail('${escapeHtml(device.device_id)}')">
-                                        👁️ View
-                                    </button>
-                                </div>
-                            </div>
-                        `;
-                    }).join('');
-                })
-                .catch(err => {
-                    console.error('Error loading devices:', err); // Debug log
-                    showMessage('Error loading devices: ' + err.message, 'error');
-                });
+        // Unified API handler
+        async function apiCall(endpoint, options = {}) {
+            try {
+                const res = await fetch(apiUrl(endpoint), options);
+                if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+                const data = await res.json();
+                if (data.status === 'error') throw new Error(data.message || 'API error');
+                return data;
+            } catch (err) {
+                showMessage('Error: ' + err.message, 'error');
+                throw err;
+            }
         }
 
-        function showDeviceDetail(deviceId) {
-            fetch(apiUrl('/api/devices'))
-                .then(res => {
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                    }
-                    return res.json();
-                })
-                .then(data => {
-                    if (!data || data.status === 'error') {
-                        throw new Error(data?.message || 'Failed to load device');
-                    }
-                    
-                    const device = data.devices?.find(d => d.device_id === deviceId);
-                    if (!device) {
-                        showMessage('Device not found', 'error');
-                        return;
-                    }
-                    
-                    currentDevice = device;
-                    
-                    // Update device header
-                    document.getElementById('deviceDetailName').textContent = device.name;
-                    document.getElementById('deviceDetailId').textContent = device.device_id;
-                    document.getElementById('editDeviceName').value = device.name;
-                    
-                    // Software version
-                    document.getElementById('deviceDetailVersion').textContent = device.software_version || 'N/A';
-                    
-                    // CPU Temperature
-                    const tempValue = device.cpu_temperature;
-                    if (tempValue && tempValue > 0) {
-                        const tempStr = tempValue.toFixed(1) + '°C';
-                        const tempColor = tempValue > 80 ? '#ff4757' : (tempValue > 60 ? '#ffa502' : '#2ed573');
-                        document.getElementById('deviceDetailTemp').innerHTML = 
-                            `<span style="color: ${tempColor}; font-weight: 700;">${tempStr}</span>`;
-                    } else {
-                        document.getElementById('deviceDetailTemp').textContent = 'N/A';
-                    }
-                    
-                    // Uptime
-                    const uptimeSeconds = device.uptime_seconds || 0;
-                    document.getElementById('deviceDetailUptime').textContent = formatUptime(uptimeSeconds);
-                    
-                    const lastSeen = new Date(device.last_seen);
-                    const now = new Date();
-                    const minutesAgo = Math.floor((now - lastSeen) / 60000);
+        async function loadDevices() {
+            try {
+                const data = await apiCall('/api/devices');
+                const deviceList = document.getElementById('deviceList');
+                const deviceCount = document.getElementById('deviceCount');
+                
+                if (!data.devices?.length) {
+                    deviceList.innerHTML = '<p style="color: #999; text-align: center; padding: 20px;">No devices registered yet</p>';
+                    deviceCount.textContent = '(0)';
+                    return;
+                }
+                
+                deviceCount.textContent = `(${data.devices.length})`;
+                deviceList.innerHTML = data.devices.map(device => {
+                    const minutesAgo = Math.floor((Date.now() - new Date(device.last_seen)) / 60000);
                     const isOnline = minutesAgo < 10;
+                    const cpuTemp = device.cpu_temperature ? device.cpu_temperature.toFixed(1) + '°C' : 'N/A';
                     
-                    document.getElementById('deviceDetailStatus').innerHTML = 
-                        `<span class="status-badge ${isOnline ? 'status-online' : 'status-offline'}">
-                            ${isOnline ? '🟢 Online' : '🔴 Offline'}
-                        </span>`;
-                    document.getElementById('deviceDetailLastSeen').textContent = formatRelativeTime(device.last_seen);
-                    document.getElementById('deviceDetailAdded').textContent = formatDate(device.registered_at || device.added_at);
-                    
-                    // Switch views
-                    document.getElementById('deviceListView').classList.add('hidden');
-                    document.getElementById('deviceDetailView').classList.add('active');
-                    
-                    // Load media for this device
-                    loadDeviceMedia();
-                    
-                    // Setup drag and drop
-                    setupDragAndDrop();
-                })
-                .catch(err => {
-                    showMessage('Error loading device details: ' + err.message, 'error');
-                });
+                    return `
+                        <div class="device-item" onclick="showDeviceDetail('${escapeHtml(device.device_id)}')">
+                            <div class="device-info">
+                                <div class="device-id">
+                                    ${escapeHtml(device.device_id)}
+                                    <span class="status-badge status-${isOnline ? 'online' : 'offline'}">
+                                        ${isOnline ? 'Online' : 'Offline'}
+                                    </span>
+                                </div>
+                                <div class="device-name">${escapeHtml(device.name)}</div>
+                                <div class="device-meta">
+                                    ${device.software_version || 'N/A'} • ${cpuTemp} • 
+                                    Last seen: ${formatRelativeTime(device.last_seen)}
+                                </div>
+                            </div>
+                            <div class="device-actions" onclick="event.stopPropagation()">
+                                <button class="secondary small" onclick="showDeviceDetail('${escapeHtml(device.device_id)}')">
+                                    👁️ View
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            } catch (err) {
+                console.error('Error loading devices:', err);
+            }
+        }
+
+        async function showDeviceDetail(deviceId) {
+            try {
+                const data = await apiCall('/api/devices');
+                const device = data.devices?.find(d => d.device_id === deviceId);
+                if (!device) throw new Error('Device not found');
+                
+                currentDevice = device;
+                
+                // Update device header
+                document.getElementById('deviceDetailName').textContent = device.name;
+                document.getElementById('deviceDetailId').textContent = device.device_id;
+                document.getElementById('editDeviceName').value = device.name;
+                document.getElementById('deviceDetailVersion').textContent = device.software_version || 'N/A';
+                
+                // CPU Temperature
+                const temp = device.cpu_temperature;
+                document.getElementById('deviceDetailTemp').innerHTML = temp > 0
+                    ? `<span style="color: ${temp > 80 ? '#ff4757' : temp > 60 ? '#ffa502' : '#2ed573'}; font-weight: 700;">${temp.toFixed(1)}°C</span>`
+                    : 'N/A';
+                
+                document.getElementById('deviceDetailUptime').textContent = formatUptime(device.uptime_seconds || 0);
+                
+                const minutesAgo = Math.floor((Date.now() - new Date(device.last_seen)) / 60000);
+                const isOnline = minutesAgo < 10;
+                
+                document.getElementById('deviceDetailStatus').innerHTML = 
+                    `<span class="status-badge status-${isOnline ? 'online' : 'offline'}">
+                        ${isOnline ? '🟢 Online' : '🔴 Offline'}
+                    </span>`;
+                document.getElementById('deviceDetailLastSeen').textContent = formatRelativeTime(device.last_seen);
+                document.getElementById('deviceDetailAdded').textContent = formatDate(device.registered_at || device.added_at);
+                
+                // Switch views
+                document.getElementById('deviceListView').classList.add('hidden');
+                document.getElementById('deviceDetailView').classList.add('active');
+                
+                loadDeviceMedia();
+                setupDragAndDrop();
+            } catch (err) {
+                console.error('Error loading device details:', err);
+            }
         }
 
         function formatUptime(seconds) {
-            if (!seconds || seconds <= 0) return 'N/A';
-            
-            const days = Math.floor(seconds / 86400);
-            const hours = Math.floor((seconds % 86400) / 3600);
-            const minutes = Math.floor((seconds % 3600) / 60);
-            
-            if (days > 0) {
-                return `${days}d ${hours}h ${minutes}m`;
-            } else if (hours > 0) {
-                return `${hours}h ${minutes}m`;
-            } else {
-                return `${minutes}m`;
-            }
+            if (!seconds) return 'N/A';
+            const d = Math.floor(seconds / 86400);
+            const h = Math.floor((seconds % 86400) / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m` : `${m}m`;
         }
 
         function showDeviceList() {
@@ -669,17 +603,9 @@
 
         function switchTab(tabName) {
             currentTab = tabName;
-            
-            // Update tab buttons
-            document.querySelectorAll('.tab').forEach(tab => {
-                tab.classList.remove('active');
-            });
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
             event.target.classList.add('active');
-            
-            // Update tab content
-            document.querySelectorAll('.tab-content').forEach(content => {
-                content.classList.remove('active');
-            });
+            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
             document.getElementById(tabName + 'Tab').classList.add('active');
         }
 
@@ -688,274 +614,196 @@
             const fileInput = document.getElementById('fileInput');
             
             uploadArea.onclick = () => fileInput.click();
-            
-            uploadArea.addEventListener('dragover', (e) => {
-                e.preventDefault();
-                uploadArea.classList.add('dragging');
-            });
-            
-            uploadArea.addEventListener('dragleave', () => {
-                uploadArea.classList.remove('dragging');
-            });
-            
-            uploadArea.addEventListener('drop', (e) => {
+            uploadArea.ondragover = (e) => { e.preventDefault(); uploadArea.classList.add('dragging'); };
+            uploadArea.ondragleave = () => uploadArea.classList.remove('dragging');
+            uploadArea.ondrop = (e) => {
                 e.preventDefault();
                 uploadArea.classList.remove('dragging');
                 handleFiles(e.dataTransfer.files);
-            });
-
-            fileInput.addEventListener('change', (e) => {
-                handleFiles(e.target.files);
-            });
+            };
+            fileInput.onchange = (e) => handleFiles(e.target.files);
         }
 
         function handleFiles(files) {
-            if (!currentDevice) {
-                showMessage('No device selected', 'error');
-                return;
-            }
+            if (!currentDevice) return showMessage('No device selected', 'error');
             Array.from(files).forEach(uploadFile);
         }
 
-        function uploadFile(file) {
+        async function uploadFile(file) {
             const formData = new FormData();
             formData.append('file', file);
 
-            fetch(apiUrl(`/api/media/${currentDevice.device_id}/upload`), {
-                method: 'POST',
-                body: formData
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    showMessage('Upload successful!', 'success');
-                    loadDeviceMedia();
-                } else {
-                    showMessage('Upload failed: ' + data.message, 'error');
-                }
-            })
-            .catch(err => {
-                showMessage('Upload error: ' + err.message, 'error');
-            });
+            try {
+                const data = await apiCall(`/api/media/${currentDevice.device_id}/upload`, {
+                    method: 'POST',
+                    body: formData
+                });
+                showMessage('Upload successful!', 'success');
+                loadDeviceMedia();
+            } catch (err) {
+                // Error already shown by apiCall
+            }
         }
 
-        function loadDeviceMedia() {
+        async function loadDeviceMedia() {
             if (!currentDevice) return;
             
-            fetch(apiUrl(`/api/media/${currentDevice.device_id}/list`))
-                .then(res => {
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-                    }
-                    return res.json();
-                })
-                .then(data => {
-                    if (!data || data.status === 'error') {
-                        throw new Error(data?.message || 'Failed to load media');
-                    }
-                    
-                    const mediaGrid = document.getElementById('mediaGrid');
-                    const mediaCount = document.getElementById('mediaCount');
-                    
-                    if (!data.media || data.media.length === 0) {
-                        mediaGrid.innerHTML = '<div class="empty-state">No media files yet. Upload some images above!</div>';
-                        mediaCount.textContent = '(0)';
-                        return;
-                    }
-                    
-                    mediaCount.textContent = `(${data.media.length})`;
-                    
-                    // Fetch metadata for each media ID
-                    const mediaPromises = data.media.map(mediaId => 
-                        fetch(apiUrl(`/api/media/${currentDevice.device_id}/${mediaId}`))
-                            .then(res => res.json())
-                            .then(result => result.status === 'success' ? result.media : null)
+            try {
+                const data = await apiCall(`/api/media/${currentDevice.device_id}/list`);
+                const mediaGrid = document.getElementById('mediaGrid');
+                const mediaCount = document.getElementById('mediaCount');
+                
+                if (!data.media?.length) {
+                    mediaGrid.innerHTML = '<div class="empty-state">No media files yet. Upload some images above!</div>';
+                    mediaCount.textContent = '(0)';
+                    return;
+                }
+                
+                mediaCount.textContent = `(${data.media.length})`;
+                
+                // Fetch metadata for each media
+                const mediaList = await Promise.all(
+                    data.media.map(id => 
+                        apiCall(`/api/media/${currentDevice.device_id}/${id}`)
+                            .then(r => r.media)
                             .catch(() => null)
-                    );
-                    
-                    Promise.all(mediaPromises).then(mediaList => {
-                        // Filter out failed fetches
-                        const validMedia = mediaList.filter(m => m !== null);
-                        
-                        if (validMedia.length === 0) {
-                            mediaGrid.innerHTML = '<div class="empty-state">No media files found</div>';
-                            return;
-                        }
-                        
-                        mediaGrid.innerHTML = validMedia.map(media => `
-                            <div class="media-card">
-                                <img src="${apiUrl(`/api/media/${currentDevice.device_id}/download/${media.id}`)}" 
-                                     alt="${escapeHtml(media.filename)}"
-                                     onclick="viewMedia('${media.id}')">
-                                <div class="media-card-info">
-                                    <div class="media-card-name" title="${escapeHtml(media.filename)}">
-                                        ${escapeHtml(media.filename)}
-                                    </div>
-                                    <div class="media-card-size">${formatBytes(media.size)}</div>
-                                </div>
-                                <div class="media-card-actions">
-                                    <button class="secondary small" onclick="downloadMedia('${media.id}', '${escapeHtml(media.filename)}')">
-                                        ⬇️
-                                    </button>
-                                    <button class="danger small" onclick="deleteMedia('${media.id}', '${escapeHtml(media.filename)}')">
-                                        🗑️
-                                    </button>
-                                </div>
+                    )
+                );
+                
+                const validMedia = mediaList.filter(m => m);
+                if (!validMedia.length) {
+                    mediaGrid.innerHTML = '<div class="empty-state">No media files found</div>';
+                    return;
+                }
+                
+                mediaGrid.innerHTML = validMedia.map(media => `
+                    <div class="media-card">
+                        <img src="${apiUrl(`/api/media/${currentDevice.device_id}/download/${media.id}`)}" 
+                             alt="${escapeHtml(media.filename)}"
+                             onclick="viewMedia('${media.id}')">
+                        <div class="media-card-info">
+                            <div class="media-card-name" title="${escapeHtml(media.filename)}">
+                                ${escapeHtml(media.filename)}
                             </div>
-                        `).join('');
-                    });
-                })
-                .catch(err => {
-                    showMessage('Error loading media: ' + err.message, 'error');
-                });
+                            <div class="media-card-size">${formatBytes(media.size)}</div>
+                        </div>
+                        <div class="media-card-actions">
+                            <button class="secondary small" onclick="downloadMedia('${media.id}', '${escapeHtml(media.filename)}')">⬇️</button>
+                            <button class="danger small" onclick="deleteMedia('${media.id}', '${escapeHtml(media.filename)}')">🗑️</button>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (err) {
+                console.error('Error loading media:', err);
+            }
         }
 
         function viewMedia(mediaId) {
-            const url = apiUrl(`/api/media/${currentDevice.device_id}/download/${mediaId}`);
-            window.open(url, '_blank');
+            window.open(apiUrl(`/api/media/${currentDevice.device_id}/download/${mediaId}`), '_blank');
         }
 
         function downloadMedia(mediaId, filename) {
-            const url = apiUrl(`/api/media/${currentDevice.device_id}/download/${mediaId}`);
             const a = document.createElement('a');
-            a.href = url;
+            a.href = apiUrl(`/api/media/${currentDevice.device_id}/download/${mediaId}`);
             a.download = filename;
-            document.body.appendChild(a);
             a.click();
-            document.body.removeChild(a);
         }
 
-        function deleteMedia(mediaId, filename) {
+        async function deleteMedia(mediaId, filename) {
             if (!confirm(`Delete ${filename}?`)) return;
             
-            fetch(apiUrl(`/api/media/${currentDevice.device_id}/delete/${mediaId}`), { method: 'DELETE' })
-                .then(res => res.json())
-                .then(data => {
-                    if (data.status === 'success') {
-                        showMessage('Media deleted successfully', 'success');
-                        loadDeviceMedia();
-                    } else {
-                        showMessage('Delete failed: ' + data.message, 'error');
-                    }
-                })
-                .catch(err => {
-                    showMessage('Error: ' + err.message, 'error');
-                });
+            try {
+                await apiCall(`/api/media/${currentDevice.device_id}/delete/${mediaId}`, { method: 'DELETE' });
+                showMessage('Media deleted successfully', 'success');
+                loadDeviceMedia();
+            } catch (err) {
+                // Error already shown
+            }
         }
 
-        function addDevice() {
+        async function addDevice() {
             const deviceId = document.getElementById('newDeviceId').value.trim();
             const deviceName = document.getElementById('newDeviceName').value.trim();
             
-            if (!deviceId) {
-                showMessage('Device ID is required', 'error');
-                return;
-            }
+            if (!deviceId) return showMessage('Device ID is required', 'error');
             
-            fetch(apiUrl('/api/devices/register'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ device_id: deviceId, name: deviceName })
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    showMessage('Device added successfully!', 'success');
-                    document.getElementById('newDeviceId').value = '';
-                    document.getElementById('newDeviceName').value = '';
-                    loadDevices();
-                } else {
-                    showMessage('Failed: ' + data.message, 'error');
-                }
-            })
-            .catch(err => {
-                showMessage('Error: ' + err.message, 'error');
-            });
+            try {
+                await apiCall('/api/devices/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_id: deviceId, name: deviceName })
+                });
+                showMessage('Device added successfully!', 'success');
+                document.getElementById('newDeviceId').value = '';
+                document.getElementById('newDeviceName').value = '';
+                loadDevices();
+            } catch (err) {
+                // Error already shown
+            }
         }
 
-        function updateDeviceName() {
+        async function updateDeviceName() {
             if (!currentDevice) return;
             
             const newName = document.getElementById('editDeviceName').value.trim();
             if (!newName || newName === currentDevice.name) return;
             
-            fetch(apiUrl('/api/devices/update/' + encodeURIComponent(currentDevice.device_id)), {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newName })
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    showMessage('Device name updated successfully!', 'success');
-                    currentDevice.name = newName;
-                    document.getElementById('deviceDetailName').textContent = newName;
-                } else {
-                    showMessage('Failed: ' + data.message, 'error');
-                }
-            })
-            .catch(err => {
-                showMessage('Error: ' + err.message, 'error');
-            });
+            try {
+                await apiCall(`/api/devices/update/${encodeURIComponent(currentDevice.device_id)}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: newName })
+                });
+                showMessage('Device name updated successfully!', 'success');
+                currentDevice.name = newName;
+                document.getElementById('deviceDetailName').textContent = newName;
+            } catch (err) {
+                // Error already shown
+            }
         }
 
-        function deleteCurrentDevice() {
-            if (!currentDevice) return;
+        async function deleteCurrentDevice() {
+            if (!currentDevice || !confirm(`Delete device ${currentDevice.device_id} and all its media? This cannot be undone.`)) return;
             
-            if (!confirm(`Delete device ${currentDevice.device_id} and all its media? This cannot be undone.`)) return;
-            
-            fetch(apiUrl('/api/devices/' + encodeURIComponent(currentDevice.device_id)), {
-                method: 'DELETE'
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.status === 'success') {
-                    showMessage('Device deleted successfully!', 'success');
-                    showDeviceList();
-                } else {
-                    showMessage('Failed: ' + data.message, 'error');
-                }
-            })
-            .catch(err => {
-                showMessage('Error: ' + err.message, 'error');
-            });
+            try {
+                await apiCall(`/api/devices/${encodeURIComponent(currentDevice.device_id)}`, { method: 'DELETE' });
+                showMessage('Device deleted successfully!', 'success');
+                showDeviceList();
+            } catch (err) {
+                // Error already shown
+            }
         }
 
-        function formatDate(dateString) {
+        const formatDate = (dateString) => {
             const date = new Date(dateString);
             return date.toLocaleDateString() + ' ' + date.toLocaleTimeString();
-        }
+        };
 
-        function formatRelativeTime(dateString) {
-            const date = new Date(dateString);
-            const now = new Date();
-            const seconds = Math.floor((now - date) / 1000);
-            
+        const formatRelativeTime = (dateString) => {
+            const seconds = Math.floor((Date.now() - new Date(dateString)) / 1000);
             if (seconds < 60) return 'Just now';
             if (seconds < 3600) return Math.floor(seconds / 60) + ' minutes ago';
             if (seconds < 86400) return Math.floor(seconds / 3600) + ' hours ago';
             return Math.floor(seconds / 86400) + ' days ago';
-        }
+        };
 
-        function formatBytes(bytes) {
+        const formatBytes = (bytes) => {
             if (bytes < 1024) return bytes + ' B';
             if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
             return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-        }
+        };
 
-        function escapeHtml(text) {
+        const escapeHtml = (text) => {
             const div = document.createElement('div');
             div.textContent = text;
             return div.innerHTML;
-        }
+        };
 
         function showMessage(text, type) {
-            const messageDiv = document.getElementById('message');
-            messageDiv.textContent = text;
-            messageDiv.className = 'message ' + type;
-            setTimeout(() => {
-                messageDiv.className = 'message';
-            }, 3000);
+            const msg = document.getElementById('message');
+            msg.textContent = text;
+            msg.className = 'message ' + type;
+            setTimeout(() => msg.className = 'message', 3000);
         }
     </script>
 </body>
