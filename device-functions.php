@@ -140,7 +140,11 @@ function deleteDirectory($dir) {
  */
 if (!function_exists('logMessage')) {
     function logMessage($message) {
-        error_log('[' . date('Y-m-d H:i:s') . '] ' . $message);
+        // Logging disabled for production - uncomment to enable debugging
+        // $logFile = __DIR__ . '/debug.log';
+        // $timestamp = date('Y-m-d H:i:s');
+        // $logEntry = "[$timestamp] $message\n";
+        // @file_put_contents($logFile, $logEntry, FILE_APPEND);
     }
 }
 ?>

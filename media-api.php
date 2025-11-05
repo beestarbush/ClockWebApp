@@ -80,17 +80,31 @@ function removeMediaIdFromList($deviceId, $mediaId) {
 
 function findMediaFile($deviceId, $mediaId) {
     $mediaDir = getDeviceMediaDir($deviceId);
-    foreach (scandir($mediaDir) as $file) {
+    
+    if (!is_dir($mediaDir)) {
+        logMessage("Media directory does not exist: $mediaDir");
+        return null;
+    }
+    
+    $files = scandir($mediaDir);
+    logMessage("Scanning directory: $mediaDir, found " . count($files) . " files");
+    
+    foreach ($files as $file) {
+        if ($file === '.' || $file === '..') continue;
         if (pathinfo($file, PATHINFO_EXTENSION) === 'json') continue;
         
         $jsonFile = $mediaDir . '/' . $file . '.json';
         if (file_exists($jsonFile)) {
             $metadata = json_decode(file_get_contents($jsonFile), true);
+            logMessage("Checking file: $file, metadata ID: " . ($metadata['id'] ?? 'NULL'));
             if (isset($metadata['id']) && $metadata['id'] === $mediaId) {
+                logMessage("Match found: $file");
                 return $file;
             }
         }
     }
+    
+    logMessage("No matching file found for media ID: $mediaId");
     return null;
 }
 
@@ -167,6 +181,7 @@ if (preg_match('#^/api/media/([^/]+)/list$#', $path, $m) && $method === 'GET') {
     http_response_code(404);
     jsonResponse(['status' => 'error', 'message' => 'Not found']);
 }
+exit;
 
 // ============================================================================
 // API Functions
@@ -185,17 +200,16 @@ function listMedia($targetDeviceId) {
         http_response_code(500);
         jsonResponse(['status' => 'error', 'message' => 'Failed to list media: ' . $e->getMessage()]);
     }
+    exit;
 }
 
 function getMediaInfo($targetDeviceId, $mediaId) {
-    logMessage("Media info requested for: $mediaId from device: $targetDeviceId");
-    
     try {
         $filename = findMediaFile($targetDeviceId, $mediaId);
         if (!$filename) {
             http_response_code(404);
             jsonResponse(['status' => 'error', 'message' => 'Media not found']);
-            return;
+            exit;
         }
         
         $mediaDir = getDeviceMediaDir($targetDeviceId);
@@ -209,34 +223,43 @@ function getMediaInfo($targetDeviceId, $mediaId) {
         http_response_code(500);
         jsonResponse(['status' => 'error', 'message' => 'Failed to get media info: ' . $e->getMessage()]);
     }
+    exit;
 }
 
 function downloadMedia($targetDeviceId, $mediaId) {
-    logMessage("Download requested for: $mediaId from device: $targetDeviceId");
-    
     try {
+        $mediaDir = getDeviceMediaDir($targetDeviceId);
         $filename = findMediaFile($targetDeviceId, $mediaId);
+        
         if (!$filename) {
             http_response_code(404);
-            jsonResponse(['status' => 'error', 'message' => 'Media not found']);
-            return;
+            jsonResponse(['status' => 'error', 'message' => 'Media not found', 'media_id' => $mediaId, 'device_id' => $targetDeviceId]);
+            exit;
         }
         
-        $filePath = getDeviceMediaDir($targetDeviceId) . '/' . $filename;
+        $filePath = $mediaDir . '/' . $filename;
         
         if (!file_exists($filePath)) {
             http_response_code(404);
-            jsonResponse(['status' => 'error', 'message' => 'File not found']);
-            return;
+            jsonResponse(['status' => 'error', 'message' => 'File not found', 'path' => $filePath]);
+            exit;
+        }
+        
+        // Clear any output buffering
+        while (ob_get_level()) {
+            ob_end_clean();
         }
         
         header('Content-Type: ' . getMimeType($filename));
         header('Content-Length: ' . filesize($filePath));
         header('Content-Disposition: inline; filename="' . basename($filename) . '"');
+        header('Cache-Control: public, max-age=31536000');
         readfile($filePath);
+        exit;
     } catch (Exception $e) {
         http_response_code(500);
         jsonResponse(['status' => 'error', 'message' => 'Failed to download media: ' . $e->getMessage()]);
+        exit;
     }
 }
 
@@ -244,7 +267,7 @@ function uploadMedia($targetDeviceId) {
     if (!isset($_FILES['file'])) {
         http_response_code(400);
         jsonResponse(['status' => 'error', 'message' => 'No file uploaded']);
-        return;
+        exit;
     }
     
     $file = $_FILES['file'];
@@ -252,20 +275,20 @@ function uploadMedia($targetDeviceId) {
     if ($file['error'] !== UPLOAD_ERR_OK) {
         http_response_code(400);
         jsonResponse(['status' => 'error', 'message' => 'Upload error: ' . getUploadErrorMessage($file['error'])]);
-        return;
+        exit;
     }
     
     if ($file['size'] > MAX_FILE_SIZE) {
         http_response_code(400);
         jsonResponse(['status' => 'error', 'message' => 'File too large. Maximum size: ' . (MAX_FILE_SIZE / 1024 / 1024) . 'MB']);
-        return;
+        exit;
     }
     
     $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
     if (!in_array($ext, ALLOWED_EXTENSIONS)) {
         http_response_code(400);
         jsonResponse(['status' => 'error', 'message' => 'Invalid file type. Allowed: ' . implode(', ', ALLOWED_EXTENSIONS)]);
-        return;
+        exit;
     }
     
     $finfo = finfo_open(FILEINFO_MIME_TYPE);
@@ -275,31 +298,74 @@ function uploadMedia($targetDeviceId) {
     if (!in_array($mimeType, ALLOWED_MIME_TYPES)) {
         http_response_code(400);
         jsonResponse(['status' => 'error', 'message' => 'Invalid file type detected']);
-        return;
+        exit;
     }
     
     $filename = preg_replace('/[^a-zA-Z0-9._-]/', '_', basename($file['name']));
-    $destinationPath = getDeviceMediaDir($targetDeviceId) . '/' . $filename;
+    $mediaDir = getDeviceMediaDir($targetDeviceId);
+    $destinationPath = $mediaDir . '/' . $filename;
+    $metadataPath = $destinationPath . '.json';
+    
+    // Clear ALL stat cache to ensure fresh file existence checks
+    clearstatcache(true);
+    
+    // Handle orphaned files/metadata
+    $fileExists = file_exists($destinationPath);
+    $metadataExists = file_exists($metadataPath);
+    
+    if ($metadataExists && !$fileExists) {
+        // Orphaned metadata - clean it up
+        @unlink($metadataPath);
+        clearstatcache(true, $metadataPath);
+    } elseif ($fileExists && !$metadataExists) {
+        // Orphaned file without metadata - likely from failed operation, clean it up
+        @unlink($destinationPath);
+        clearstatcache(true, $destinationPath);
+        $fileExists = false; // Update state after cleanup
+    } elseif ($fileExists && $metadataExists) {
+        // Both exist - this is a genuine duplicate
+        http_response_code(409); // Conflict
+        jsonResponse(['status' => 'error', 'message' => "A file named '$filename' already exists. Please rename your file or delete the existing one first."]);
+        exit;
+    }
+    
+    // At this point, neither file nor metadata should exist
     
     if (!move_uploaded_file($file['tmp_name'], $destinationPath)) {
         http_response_code(500);
         jsonResponse(['status' => 'error', 'message' => 'Failed to save file']);
-        return;
+        exit;
     }
     
-    logMessage("Upload received: $filename for device: $targetDeviceId");
-    
+    // Generate unique ID and save metadata
     $mediaId = generateUuid();
-    file_put_contents($destinationPath . '.json', json_encode([
+    
+    if (!file_put_contents($metadataPath, json_encode([
         'id' => $mediaId,
         'filename' => $filename,
         'size' => $file['size'],
         'uploaded_at' => date('c'),
         'original_name' => $file['name'],
         'mime_type' => $mimeType
-    ], JSON_PRETTY_PRINT));
+    ], JSON_PRETTY_PRINT))) {
+        // If metadata save fails, clean up the uploaded file
+        @unlink($destinationPath);
+        http_response_code(500);
+        jsonResponse(['status' => 'error', 'message' => 'Failed to save metadata']);
+        exit;
+    }
     
-    addMediaIdToList($targetDeviceId, $mediaId);
+    // Add to media list (with error handling)
+    try {
+        addMediaIdToList($targetDeviceId, $mediaId);
+    } catch (Exception $e) {
+        // If adding to list fails, clean up
+        @unlink($destinationPath);
+        @unlink($metadataPath);
+        http_response_code(500);
+        jsonResponse(['status' => 'error', 'message' => 'Failed to register media: ' . $e->getMessage()]);
+        exit;
+    }
     
     jsonResponse([
         'status' => 'success',
@@ -307,33 +373,57 @@ function uploadMedia($targetDeviceId) {
         'device_id' => $targetDeviceId,
         'media' => ['id' => $mediaId, 'filename' => $filename, 'size' => $file['size']]
     ]);
+    exit;
 }
 
 function deleteMedia($targetDeviceId, $mediaId) {
-    logMessage("Delete requested for: $mediaId from device: $targetDeviceId");
-    
     try {
         $filename = findMediaFile($targetDeviceId, $mediaId);
         if (!$filename) {
             http_response_code(404);
             jsonResponse(['status' => 'error', 'message' => 'Media not found']);
-            return;
+            exit;
         }
         
         $mediaDir = getDeviceMediaDir($targetDeviceId);
         $filePath = $mediaDir . '/' . $filename;
         $jsonFile = $filePath . '.json';
         
-        if (file_exists($filePath)) unlink($filePath);
-        if (file_exists($jsonFile)) unlink($jsonFile);
+        // Delete files FIRST with error checking
+        $deleteErrors = [];
+        if (file_exists($filePath)) {
+            if (!@unlink($filePath)) {
+                $deleteErrors[] = "Failed to delete media file";
+            } else {
+                clearstatcache(true);
+            }
+        }
         
+        if (file_exists($jsonFile)) {
+            if (!@unlink($jsonFile)) {
+                $deleteErrors[] = "Failed to delete metadata file";
+            } else {
+                clearstatcache(true);
+            }
+        }
+        
+        if (!empty($deleteErrors)) {
+            throw new Exception(implode(', ', $deleteErrors));
+        }
+        
+        // Only remove from list AFTER successful physical deletion
         removeMediaIdFromList($targetDeviceId, $mediaId);
+        logMessage("Removed from media list: $mediaId");
+        
+        // Force filesystem sync - clear entire cache
+        clearstatcache(true);
         
         jsonResponse(['status' => 'success', 'message' => 'Media deleted successfully', 'device_id' => $targetDeviceId]);
     } catch (Exception $e) {
         http_response_code(500);
         jsonResponse(['status' => 'error', 'message' => 'Failed to delete media: ' . $e->getMessage()]);
     }
+    exit;
 }
 ?>
 

@@ -272,29 +272,31 @@
         .tab-content.active {
             display: block;
         }
-        .upload-area {
-            border: 3px dashed #ddd;
-            border-radius: 15px;
-            padding: 40px 20px;
-            text-align: center;
-            margin-bottom: 20px;
-            cursor: pointer;
-            transition: all 0.3s;
-        }
-        .upload-area:hover {
-            border-color: #667eea;
-            background: #f8f9ff;
-        }
-        .upload-area.dragging {
-            border-color: #667eea;
-            background: #f0f2ff;
-        }
-        .upload-icon {
-            font-size: 48px;
-            margin-bottom: 10px;
-        }
         input[type="file"] {
             display: none;
+        }
+        .media-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .media-header h3 {
+            margin: 0;
+            color: #333;
+            font-size: 18px;
+        }
+        .upload-btn {
+            background: #667eea;
+            padding: 10px 20px;
+            font-size: 14px;
+            width: auto;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .upload-btn:hover {
+            background: #5568d3;
         }
         .media-grid {
             display: grid;
@@ -346,9 +348,6 @@
             padding: 6px 10px;
             font-size: 11px;
             width: auto;
-        }
-        .choose-files-btn {
-            margin-bottom: 20px;
         }
         .empty-state {
             text-align: center;
@@ -434,20 +433,15 @@
             
             <!-- Media Tab -->
             <div id="mediaTab" class="tab-content active">
-                <div class="upload-area" id="uploadArea">
-                    <div class="upload-icon">📸</div>
-                    <p style="color: #666; margin-bottom: 10px;">Click or drag images here</p>
-                    <p style="color: #999; font-size: 12px;">Supports GIF, PNG, JPG (max 20MB)</p>
-                    <input type="file" id="fileInput" accept=".gif,.png,.jpg,.jpeg" multiple>
+                <input type="file" id="fileInput" accept=".gif,.png,.jpg,.jpeg" multiple>
+                
+                <div class="media-header">
+                    <h3>Media Files <span id="mediaCount"></span></h3>
+                    <button class="upload-btn" onclick="document.getElementById('fileInput').click()">
+                        📸 Upload New Images
+                    </button>
                 </div>
                 
-                <button class="choose-files-btn" onclick="document.getElementById('fileInput').click()">
-                    Choose Files
-                </button>
-                
-                <h3 style="margin-bottom: 15px; color: #333; font-size: 18px;">
-                    Media Files <span id="mediaCount"></span>
-                </h3>
                 <div id="mediaGrid" class="media-grid"></div>
             </div>
             
@@ -475,6 +469,7 @@
     <script>
         let currentDevice = null;
         let currentTab = 'media';
+        let operationInProgress = false;
 
         (async () => {
             await testApiConnection();
@@ -560,7 +555,7 @@
                 // CPU Temperature
                 const temp = device.cpu_temperature;
                 document.getElementById('deviceDetailTemp').innerHTML = temp > 0
-                    ? `<span style="color: ${temp > 80 ? '#ff4757' : temp > 60 ? '#ffa502' : '#2ed573'}; font-weight: 700;">${temp.toFixed(1)}°C</span>`
+                    ? `<span style="color: ${temp > 80 ? '#ff4757' : temp > 75 ? '#ffa502' : '#2ed573'}; font-weight: 700;">${temp.toFixed(1)}°C</span>`
                     : 'N/A';
                 
                 document.getElementById('deviceDetailUptime').textContent = formatUptime(device.uptime_seconds || 0);
@@ -610,18 +605,12 @@
         }
 
         function setupDragAndDrop() {
-            const uploadArea = document.getElementById('uploadArea');
             const fileInput = document.getElementById('fileInput');
             
-            uploadArea.onclick = () => fileInput.click();
-            uploadArea.ondragover = (e) => { e.preventDefault(); uploadArea.classList.add('dragging'); };
-            uploadArea.ondragleave = () => uploadArea.classList.remove('dragging');
-            uploadArea.ondrop = (e) => {
-                e.preventDefault();
-                uploadArea.classList.remove('dragging');
-                handleFiles(e.dataTransfer.files);
+            fileInput.onchange = (e) => {
+                handleFiles(e.target.files); // Always handle - blocking happens in uploadFile
+                fileInput.value = ''; // Clear input so same file can be selected again
             };
-            fileInput.onchange = (e) => handleFiles(e.target.files);
         }
 
         function handleFiles(files) {
@@ -630,9 +619,15 @@
         }
 
         async function uploadFile(file) {
+            if (operationInProgress) {
+                showMessage('Please wait for current operation to complete', 'error');
+                return;
+            }
+            
             const formData = new FormData();
             formData.append('file', file);
 
+            operationInProgress = true;
             try {
                 const data = await apiCall(`/api/media/${currentDevice.device_id}/upload`, {
                     method: 'POST',
@@ -642,6 +637,8 @@
                 loadDeviceMedia();
             } catch (err) {
                 // Error already shown by apiCall
+            } finally {
+                operationInProgress = false;
             }
         }
 
@@ -712,12 +709,15 @@
         async function deleteMedia(mediaId, filename) {
             if (!confirm(`Delete ${filename}?`)) return;
             
+            operationInProgress = true;
             try {
                 await apiCall(`/api/media/${currentDevice.device_id}/delete/${mediaId}`, { method: 'DELETE' });
                 showMessage('Media deleted successfully', 'success');
                 loadDeviceMedia();
             } catch (err) {
                 // Error already shown
+            } finally {
+                operationInProgress = false;
             }
         }
 
@@ -803,7 +803,9 @@
             const msg = document.getElementById('message');
             msg.textContent = text;
             msg.className = 'message ' + type;
-            setTimeout(() => msg.className = 'message', 3000);
+            // Show warning messages longer (5 seconds instead of 3)
+            const duration = text.length > 50 ? 5000 : 3000;
+            setTimeout(() => msg.className = 'message', duration);
         }
     </script>
 </body>
